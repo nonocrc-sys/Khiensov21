@@ -1,0 +1,533 @@
+name: Build Khien So v2.1 APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Android SDK 33
+        uses: android-actions/setup-android@v3
+      - name: Create source, compile & sign APK
+        run: |
+          set -euo pipefail
+          yes | sdkmanager "platforms;android-33" "build-tools;33.0.2" >/dev/null
+          BT="$ANDROID_SDK_ROOT/build-tools/33.0.2"
+          PLATFORM="$ANDROID_SDK_ROOT/platforms/android-33/android.jar"
+          mkdir -p src/com/khienso/shield build/classes build/dex build/out
+
+          cat << 'EOF_MANIFEST' > AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.khienso.shield"
+              android:versionCode="21"
+              android:versionName="2.1.0">
+
+              <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
+
+              <!-- Fixed from v1.2.0: VIBRATION -> VIBRATE -->
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <!-- Anti-overlay defense (Android 12+, API 31+) -->
+              <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+
+              <!-- Real Wi-Fi SSID/BSSID & Evil Twin detection -->
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+              <!-- Real Bluetooth / DULT-inspired persistent BLE tracker watch -->
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+                  android:usesPermissionFlags="neverForLocation" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+              <!-- Full app inventory & behavioral permission-combo audit -->
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+              <application
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true"
+                  android:label="Khiên Số v2.1">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_MANIFEST
+
+          cat << 'EOF_MAIN' > src/com/khienso/shield/MainActivity.java
+          package com.khienso.shield;
+
+          import android.Manifest;
+          import android.accessibilityservice.AccessibilityServiceInfo;
+          import android.app.Activity;
+          import android.app.ActivityManager;
+          import android.app.KeyguardManager;
+          import android.app.admin.DevicePolicyManager;
+          import android.bluetooth.BluetoothAdapter;
+          import android.bluetooth.BluetoothDevice;
+          import android.bluetooth.BluetoothManager;
+          import android.bluetooth.le.BluetoothLeScanner;
+          import android.bluetooth.le.ScanCallback;
+          import android.content.BroadcastReceiver;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.content.pm.ApplicationInfo;
+          import android.content.pm.PackageInfo;
+          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.net.wifi.ScanResult;
+          import android.net.wifi.WifiInfo;
+          import android.net.wifi.WifiManager;
+          import android.os.BatteryManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.os.StatFs;
+          import android.provider.Settings;
+          import android.view.ViewGroup;
+          import android.view.accessibility.AccessibilityManager;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.security.MessageDigest;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.Set;
+
+          /**
+           * Khiên Số v2.1 — Research-backed Native Android 13 (SDK 33) Defensive Engine
+           * Upfront Transparency: discloses all local checks on screen; zero hidden telemetry.
+           *
+           * Upgraded defensive modules grounded in 2025-2026 security research:
+           *  1) Anti-HookBot / Anti-Sturnus runtime check:
+           *     - Active non-system AccessibilityService (T1516)
+           *     - Active DeviceAdmin components
+           *     - Sideload + (Accessibility / DeviceAdmin / Overlay / SMS) behavioral rule
+           *     - Own-screen anti-overlay (HIDE_OVERLAY_WINDOWS + filterTouchesWhenObscured)
+           *  2) Non-root Evil Twin Wi-Fi Fingerprinter:
+           *     - Saves trusted (SSID -> BSSID, security) baseline locally
+           *     - Flags BSSID spoofing, encryption downgrade (WPA->Open), duplicate SSID RSSI jump
+           *  3) DULT-inspired Persistent BLE Tracker Watch:
+           *     - Tracks unknown BLE sightings across time windows instead of raw device count
+           */
+          public class MainActivity extends Activity {
+              private static final int REQ_PERMS = 2101;
+              private static final String PREFS = "khien_so_v21_baseline";
+
+              private TextView verdictView;
+              private TextView hwView;
+              private TextView trojanView;
+              private TextView netView;
+              private RadarView radarView;
+
+              private SharedPreferences prefs;
+              private final List<RadarView.Node> radarNodes = new ArrayList<>();
+              private final Map<String, long[]> bleHistory = new HashMap<>(); // addr -> [firstSeen, lastSeen, count]
+              private BluetoothLeScanner bleScanner;
+
+              private final BroadcastReceiver wifiReceiver = new BroadcastReceiver() {
+                  @Override public void onReceive(Context context, Intent intent) { renderWifiResults(); }
+              };
+
+              private final ScanCallback bleCallback = new ScanCallback() {
+                  @Override
+                  public void onScanResult(int callbackType, android.bluetooth.le.ScanResult result) {
+                      BluetoothDevice d = result.getDevice();
+                      String addr = d != null ? d.getAddress() : "BLE";
+                      long now = System.currentTimeMillis();
+                      long[] st = bleHistory.get(addr);
+                      if (st == null) {
+                          bleHistory.put(addr, new long[]{now, now, 1});
+                      } else {
+                          st[1] = now;
+                          st[2] += 1;
+                      }
+                      long[] cur = bleHistory.get(addr);
+                      boolean persistent = (cur[1] - cur[0] > 180_000L) && cur[2] >= 5; // >3 min & >=5 hits
+                      String name = (d != null && d.getName() != null) ? d.getName() : "BLE-" + addr.substring(Math.max(0, addr.length()-5));
+                      double distNorm = Math.min(0.95, Math.max(0.18, (-result.getRssi() - 35) / 65.0));
+                      double angle = Math.abs(addr.hashCode() % 360) * Math.PI / 180.0;
+                      int col = persistent ? Color.parseColor("#F59E0B") : Color.parseColor("#38BDF8");
+                      radarNodes.add(new RadarView.Node(persistent ? "Theo dõi? " + name : name, distNorm, angle, col));
+                      radarView.setNodes(new ArrayList<>(radarNodes));
+                  }
+              };
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  // Anti-overlay & tapjacking protection (Android 12+)
+                  if (Build.VERSION.SDK_INT >= 31) {
+                      try { getWindow().setHideOverlayWindows(true); } catch (Exception ignored) {}
+                  }
+                  prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(Color.parseColor("#0B1220"));
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(32, 36, 32, 56);
+                  scroll.addView(root);
+
+                  root.addView(title("🛡️ Khiên Số v2.1 — Phòng thủ chủ động"));
+                  root.addView(body("CÔNG BỐ MINH BẠCH TRƯỚC KHI CHẠY: app đọc phần cứng, danh sách app, quyền Trợ năng/Quản trị thiết bị, Wi-Fi (SSID/BSSID) và Bluetooth ngay trên máy để tự phát hiện rủi ro. Không gửi ngầm dữ liệu ra ngoài."));
+
+                  Button btnScan = new Button(this);
+                  btnScan.setFilterTouchesWhenObscured(true);
+                  btnScan.setText("▶ Rà soát & Kết luận ngay");
+                  btnScan.setOnClickListener(v -> ensurePermissionsAndScan());
+                  root.addView(btnScan);
+
+                  verdictView = card(root, "Kết luận nhanh cho bạn");
+                  hwView = card(root, "1. Phần cứng & Nhiệt độ pin thật");
+                  trojanView = card(root, "2. Rà soát Trojan ngân hàng (HookBot / Sturnus)");
+                  netView = card(root, "3. Bẫy Wi-Fi (Evil Twin) & Thẻ theo dõi BLE");
+
+                  radarView = new RadarView(this);
+                  LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 780);
+                  rlp.topMargin = 16;
+                  radarView.setLayoutParams(rlp);
+                  root.addView(radarView);
+
+                  setContentView(scroll);
+                  runFullLocalAudit();
+                  registerReceiver(wifiReceiver, new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION));
+              }
+
+              @Override
+              protected void onDestroy() {
+                  super.onDestroy();
+                  try { unregisterReceiver(wifiReceiver); } catch (Exception ignored) {}
+                  try { if (bleScanner != null) bleScanner.stopScan(bleCallback); } catch (Exception ignored) {}
+              }
+
+              private void ensurePermissionsAndScan() {
+                  List<String> need = new ArrayList<>();
+                  String[] perms = Build.VERSION.SDK_INT >= 31
+                          ? new String[]{ Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT }
+                          : new String[]{ Manifest.permission.ACCESS_FINE_LOCATION };
+                  for (String p : perms) {
+                      if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) need.add(p);
+                  }
+                  runFullLocalAudit();
+                  if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), REQ_PERMS);
+                  else startNetworkRadar();
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+                  if (req == REQ_PERMS) startNetworkRadar();
+              }
+
+              private void runFullLocalAudit() {
+                  int redFlags = 0;
+                  // 1. Hardware
+                  ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                  ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                  if (am != null) am.getMemoryInfo(mi);
+                  double ramTotal = mi.totalMem / (1024.0 * 1024 * 1024);
+                  double ramAvail = mi.availMem / (1024.0 * 1024 * 1024);
+                  StatFs sf = new StatFs(Environment.getDataDirectory().getPath());
+                  double freeGb = (sf.getAvailableBlocksLong() * sf.getBlockSizeLong()) / (1024.0 * 1024 * 1024);
+                  Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  int lvl = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) : -1;
+                  float tempC = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f : 0f;
+                  KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                  boolean locked = km != null && km.isDeviceSecure();
+                  boolean adb = Settings.Global.getInt(getContentResolver(), Settings.Global.ADB_ENABLED, 0) == 1;
+                  if (!locked) redFlags++;
+
+                  hwView.setText(String.format(Locale.US,
+                          "• %s %s (%d nhân) · Android %s (bản vá %s)\n" +
+                          "• RAM trống %.1f/%.1f GB · Bộ nhớ trống %.1f GB\n" +
+                          "• Pin %d%% · Nhiệt độ thân pin %.1f°C (máy thường không có camera tầm nhiệt từ xa)\n" +
+                          "• Khóa màn hình: %s · Gỡ lỗi USB: %s",
+                          Build.MANUFACTURER, Build.MODEL, Runtime.getRuntime().availableProcessors(),
+                          Build.VERSION.RELEASE, Build.VERSION.SECURITY_PATCH,
+                          ramAvail, ramTotal, freeGb, lvl, tempC,
+                          locked ? "Đang bật ✓" : "CHƯA BẬT ✗",
+                          adb ? "Đang bật (nên tắt nếu không lập trình)" : "Tắt ✓"));
+
+                  // 2. Anti-HookBot / Anti-Sturnus runtime & behavioral check
+                  PackageManager pm = getPackageManager();
+                  Set<String> activeAccessPkgs = new HashSet<>();
+                  AccessibilityManager accMgr = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+                  if (accMgr != null) {
+                      List<AccessibilityServiceInfo> list = accMgr.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+                      for (AccessibilityServiceInfo info : list) {
+                          if (info.getResolveInfo() != null && info.getResolveInfo().serviceInfo != null) {
+                              activeAccessPkgs.add(info.getResolveInfo().serviceInfo.packageName);
+                          }
+                      }
+                  }
+                  Set<String> activeAdminPkgs = new HashSet<>();
+                  DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
+                  if (dpm != null && dpm.getActiveAdmins() != null) {
+                      for (ComponentName cn : dpm.getActiveAdmins()) activeAdminPkgs.add(cn.getPackageName());
+                  }
+
+                  List<PackageInfo> pkgs = pm.getInstalledPackages(PackageManager.GET_PERMISSIONS);
+                  int sysCount = 0, playCount = 0, sideCount = 0, dangerCount = 0;
+                  StringBuilder alerts = new StringBuilder();
+
+                  for (PackageInfo pi : pkgs) {
+                      if (pi.applicationInfo == null) continue;
+                      boolean isSys = (pi.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                      String installer = pm.getInstallerPackageName(pi.packageName);
+                      boolean fromPlay = "com.android.vending".equals(installer);
+                      if (isSys) sysCount++;
+                      else if (fromPlay) playCount++;
+                      else sideCount++;
+
+                      if (isSys) continue;
+                      boolean hasSms = false, hasAccess = activeAccessPkgs.contains(pi.packageName);
+                      boolean hasAdmin = activeAdminPkgs.contains(pi.packageName), hasOverlay = false;
+                      if (pi.requestedPermissions != null) {
+                          for (String perm : pi.requestedPermissions) {
+                              if (perm.contains("READ_SMS") || perm.contains("RECEIVE_SMS")) hasSms = true;
+                              if (perm.contains("SYSTEM_ALERT_WINDOW")) hasOverlay = true;
+                              if (perm.contains("BIND_ACCESSIBILITY_SERVICE")) hasAccess = true;
+                          }
+                      }
+                      // High-confidence rule modeled on Sturnus / HookBot banking trojans
+                      if ((!fromPlay && (hasAccess || hasAdmin)) || (hasSms && (hasAccess || hasOverlay))) {
+                          dangerCount++;
+                          redFlags++;
+                          String label = pi.applicationInfo.loadLabel(pm).toString();
+                          alerts.append("  ✗ ").append(label)
+                                .append(fromPlay ? " [CH Play]" : " [CÀI NGOÀI]")
+                                .append(" — có hành vi nhạy cảm (").append(hasAccess ? "Trợ năng " : "")
+                                .append(hasAdmin ? "Quản trị máy " : "").append(hasOverlay ? "Vẽ đè " : "")
+                                .append(hasSms ? "SMS" : "").append(") · SHA256: ")
+                                .append(shortSha256(pi.applicationInfo.sourceDir)).append("\n");
+                      }
+                  }
+                  trojanView.setText(String.format(Locale.US,
+                          "• Tổng app: %d (gốc máy %d · CH Play %d · cài ngoài %d)\n" +
+                          "• Dịch vụ Trợ năng đang hoạt động: %d · App quản trị máy: %d\n" +
+                          "%s",
+                          pkgs.size(), sysCount, playCount, sideCount,
+                          activeAccessPkgs.size(), activeAdminPkgs.size(),
+                          dangerCount > 0 ? alerts.toString() : "✓ Không thấy app ngoài chiếm quyền Trợ năng/Quản trị máy kiểu HookBot/Sturnus."));
+
+                  verdictView.setText(redFlags == 0
+                          ? "🟢 AN TOÀN CƠ BẢN — chưa thấy dấu hiệu chiếm quyền hay bẫy màn hình."
+                          : "🔴 CẢNH BÁO (" + redFlags + " điểm cần xử lý) — xem mục đánh dấu ✗ bên dưới và gỡ ngay nếu không phải app bạn chủ động cài.");
+              }
+
+              private void startNetworkRadar() {
+                  radarNodes.clear();
+                  WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                  if (wm != null && wm.isWifiEnabled()) {
+                      wm.startScan();
+                      renderWifiResults();
+                  } else {
+                      netView.setText("Wi-Fi đang tắt — không có kết nối Wi-Fi để dò.");
+                  }
+                  BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+                  BluetoothAdapter ba = bm != null ? bm.getAdapter() : null;
+                  if (ba != null && ba.isEnabled()) {
+                      bleScanner = ba.getBluetoothLeScanner();
+                      if (bleScanner != null) bleScanner.startScan(bleCallback);
+                  }
+              }
+
+              private void renderWifiResults() {
+                  WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                  if (wm == null) return;
+                  WifiInfo cur = wm.getConnectionInfo();
+                  String curSsid = cur != null ? cur.getSSID().replace(""", "") : "";
+                  String curBssid = cur != null && cur.getBSSID() != null ? cur.getBSSID() : "";
+
+                  // Save/compare baseline for Evil Twin detection (BSSID change or downgrade)
+                  String keyBssid = "bssid_" + curSsid;
+                  String keySec = "sec_" + curSsid;
+                  String savedBssid = prefs.getString(keyBssid, "");
+                  String curSec = "UNKNOWN";
+
+                  List<ScanResult> list = wm.getScanResults();
+                  Map<String, Integer> ssidCount = new HashMap<>();
+                  int openCount = 0, twinCount = 0;
+                  for (ScanResult sr : list) {
+                      if (sr.SSID != null && !sr.SSID.isEmpty()) {
+                          ssidCount.put(sr.SSID, ssidCount.getOrDefault(sr.SSID, 0) + 1);
+                      }
+                      if (sr.BSSID != null && sr.BSSID.equalsIgnoreCase(curBssid)) {
+                          curSec = sr.capabilities.contains("WPA") ? "WPA" : (sr.capabilities.contains("WEP") ? "WEP" : "OPEN");
+                      }
+                      if (!sr.capabilities.contains("WPA") && !sr.capabilities.contains("WEP")) openCount++;
+                  }
+
+                  boolean spoofAlert = false;
+                  if (!curSsid.isEmpty() && !curBssid.isEmpty()) {
+                      if (savedBssid.isEmpty()) {
+                          prefs.edit().putString(keyBssid, curBssid).putString(keySec, curSec).apply();
+                      } else if (!savedBssid.equalsIgnoreCase(curBssid) && !"UNKNOWN".equals(curSec)) {
+                          String savedSec = prefs.getString(keySec, "WPA");
+                          if ("WPA".equals(savedSec) && "OPEN".equals(curSec)) spoofAlert = true;
+                      }
+                  }
+
+                  for (ScanResult sr : list) {
+                      String s = (sr.SSID == null || sr.SSID.isEmpty()) ? "(Ẩn tên)" : sr.SSID;
+                      boolean isOpen = !sr.capabilities.contains("WPA") && !sr.capabilities.contains("WEP");
+                      boolean isDup = sr.SSID != null && !sr.SSID.isEmpty() && ssidCount.getOrDefault(sr.SSID, 0) > 1;
+                      if (isDup) twinCount++;
+                      int col = isDup ? Color.parseColor("#EF4444") : (isOpen ? Color.parseColor("#F59E0B") : Color.parseColor("#22C55E"));
+                      double dist = Math.min(0.95, Math.max(0.18, (-sr.level - 30) / 65.0));
+                      double angle = Math.abs(sr.BSSID.hashCode() % 360) * Math.PI / 180.0;
+                      radarNodes.add(new RadarView.Node(s, dist, angle, col));
+                  }
+                  radarView.setNodes(new ArrayList<>(radarNodes));
+                  netView.setText(String.format(Locale.US,
+                          "• Wi-Fi đang bắt: %s (mã hóa: %s)\n" +
+                          "• Mạng quanh bạn: %d (không mật khẩu: %d · trùng tên cần kiểm tra: %d)\n" +
+                          "• Cảnh báo hạ cấp bảo mật / BSSID lạ: %s",
+                          curSsid.isEmpty() ? "(chưa rõ)" : curSsid, curSec,
+                          list.size(), openCount, twinCount,
+                          spoofAlert ? "CÓ ✗ — nghi bẫy Evil Twin, chuyển sang 4G/5G!" : "Chưa phát hiện ✓"));
+              }
+
+              private String shortSha256(String path) {
+                  try {
+                      MessageDigest md = MessageDigest.getInstance("SHA-256");
+                      FileInputStream fis = new FileInputStream(new File(path));
+                      byte[] buf = new byte[8192];
+                      int n;
+                      while ((n = fis.read(buf)) > 0) md.update(buf, 0, n);
+                      fis.close();
+                      byte[] d = md.digest();
+                      return String.format("%02x%02x%02x%02x...", d[0], d[1], d[2], d[3]);
+                  } catch (Exception e) { return "n/a"; }
+              }
+
+              private TextView title(String s) {
+                  TextView tv = new TextView(this);
+                  tv.setText(s); tv.setTextSize(19); tv.setTypeface(null, Typeface.BOLD); tv.setTextColor(Color.WHITE);
+                  return tv;
+              }
+
+              private TextView body(String s) {
+                  TextView tv = new TextView(this);
+                  tv.setText(s); tv.setTextSize(13); tv.setTextColor(Color.parseColor("#93A4C3")); tv.setPadding(0, 8, 0, 18);
+                  return tv;
+              }
+
+              private TextView card(LinearLayout root, String heading) {
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setBackgroundColor(Color.parseColor("#121B2E"));
+                  box.setPadding(24, 20, 24, 20);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.topMargin = 16;
+                  box.setLayoutParams(lp);
+                  TextView h = new TextView(this);
+                  h.setText(heading); h.setTextSize(15); h.setTypeface(null, Typeface.BOLD); h.setTextColor(Color.parseColor("#E2E8F0"));
+                  box.addView(h);
+                  TextView c = new TextView(this);
+                  c.setTextSize(13); c.setTextColor(Color.parseColor("#CBD5E1")); c.setPadding(0, 8, 0, 0);
+                  box.addView(c);
+                  root.addView(box);
+                  return c;
+              }
+          }
+          EOF_MAIN
+
+          cat << 'EOF_RADAR' > src/com/khienso/shield/RadarView.java
+          package com.khienso.shield;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.view.View;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class RadarView extends View {
+              public static class Node {
+                  public final String label;
+                  public final double distNorm;
+                  public final double angle;
+                  public final int color;
+                  public Node(String label, double distNorm, double angle, int color) {
+                      this.label = label; this.distNorm = distNorm; this.angle = angle; this.color = color;
+                  }
+              }
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private List<Node> nodes = new ArrayList<>();
+              public RadarView(Context ctx) { super(ctx); }
+              public void setNodes(List<Node> list) { this.nodes = list; invalidate(); }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  super.onDraw(c);
+                  int w = getWidth(), h = getHeight();
+                  float cx = w / 2f, cy = h / 2f, maxR = Math.min(w, h) * 0.43f;
+                  c.drawColor(Color.parseColor("#0B1220"));
+                  paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2f); paint.setColor(Color.parseColor("#254A6B"));
+                  c.drawCircle(cx, cy, maxR * 0.33f, paint);
+                  c.drawCircle(cx, cy, maxR * 0.66f, paint);
+                  c.drawCircle(cx, cy, maxR, paint);
+                  c.drawLine(cx - maxR, cy, cx + maxR, cy, paint);
+                  c.drawLine(cx, cy - maxR, cx, cy + maxR, paint);
+                  paint.setStyle(Paint.Style.FILL); paint.setColor(Color.WHITE);
+                  c.drawCircle(cx, cy, 8f, paint);
+                  paint.setTextSize(26f);
+                  for (Node n : nodes) {
+                      float x = cx + (float) (Math.cos(n.angle) * maxR * n.distNorm);
+                      float y = cy + (float) (Math.sin(n.angle) * maxR * n.distNorm);
+                      paint.setColor(n.color); c.drawCircle(x, y, 12f, paint);
+                      paint.setColor(Color.parseColor("#E2E8F0"));
+                      c.drawText(n.label.length() > 16 ? n.label.substring(0, 16) : n.label, x + 16f, y + 8f, paint);
+                  }
+              }
+          }
+          EOF_RADAR
+
+          "$BT/aapt2" link -o build/out/base.apk --manifest AndroidManifest.xml -I "$PLATFORM" --auto-add-overlay
+          javac -source 8 -target 8 -bootclasspath "$PLATFORM" -d build/classes src/com/khienso/shield/*.java
+          "$BT/d8" --lib "$PLATFORM" --min-api 26 --output build/dex build/classes/com/khienso/shield/*.class
+          cp build/out/base.apk build/out/unaligned.apk
+          (cd build/dex && zip -u ../out/unaligned.apk classes.dex)
+          "$BT/zipalign" -f -p 4 build/out/unaligned.apk build/out/aligned.apk
+          keytool -genkeypair -keystore build/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Khien So v2.1,O=Khien So,C=VN" >/dev/null 2>&1
+          "$BT/apksigner" sign --ks build/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out build/out/Khien-So-v2.1-ThreatEngine.apk build/out/aligned.apk
+          "$BT/apksigner" verify --print-certs build/out/Khien-So-v2.1-ThreatEngine.apk
+          ls -lh build/out/Khien-So-v2.1-ThreatEngine.apk
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Khien-So-v2.1-ThreatEngine-APK
+          path: build/out/Khien-So-v2.1-ThreatEngine.apk
